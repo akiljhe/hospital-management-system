@@ -31,12 +31,10 @@ export async function POST(request) {
        LEFT JOIN doctors d ON u.id = d.user_id
        LEFT JOIN polyclinics doc_p ON d.polyclinic_id = doc_p.id
        LEFT JOIN patients p ON u.id = p.user_id
-       WHERE LOWER(u.email) = LOWER($1) 
+       WHERE LOWER(u.email) = LOWER($1)
           OR LOWER(split_part(u.email, '@', 1)) = LOWER($1)
-          OR (LOWER($1) = 'admin' AND u.role = 'admin')
-          OR (LOWER($1) = 'dr_sarah' AND u.email = 'dr.sarah@rumahsakit.local')
-          OR (LOWER($1) = 'dr_budi' AND u.email = 'dr.budi@rumahsakit.local')
-          OR (LOWER($1) = 'johndoe' AND u.email = 'john@email.com')`,
+       ORDER BY (LOWER(u.email) = LOWER($1)) DESC
+       LIMIT 1`,
       [identifier]
     );
 

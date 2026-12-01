@@ -6,6 +6,20 @@ const SESSION_SECRET = process.env.SESSION_SECRET || 'default-secret-key-hospita
 const SESSION_COOKIE = 'hospital_session';
 const SESSION_MAX_AGE = 60 * 60 * 24; // 24 hours
 
+if (process.env.NODE_ENV === 'production' && !process.env.SESSION_SECRET) {
+  console.warn('[auth] WARNING: SESSION_SECRET tidak diset di environment production. Gunakan kunci acak yang aman.');
+}
+
+function getCookieOptions(maxAge) {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production' && process.env.COOKIE_SECURE !== 'false',
+    sameSite: 'lax',
+    maxAge,
+    path: '/',
+  };
+}
+
 function signToken(payload) {
   const data = JSON.stringify(payload);
   const encoded = Buffer.from(data).toString('base64url');
@@ -18,12 +32,18 @@ function signToken(payload) {
 
 function verifyToken(token) {
   try {
-    const [encoded, signature] = token.split('.');
+    const parts = token.split('.');
+    if (parts.length !== 2) return null;
+    const [encoded, signature] = parts;
     const expectedSig = crypto
       .createHmac('sha256', SESSION_SECRET)
       .update(encoded)
       .digest('base64url');
-    if (signature !== expectedSig) return null;
+    const sigBuf = Buffer.from(signature);
+    const expectedBuf = Buffer.from(expectedSig);
+    if (sigBuf.length !== expectedBuf.length || !crypto.timingSafeEqual(sigBuf, expectedBuf)) {
+      return null;
+    }
     const data = Buffer.from(encoded, 'base64url').toString();
     return JSON.parse(data);
   } catch {
@@ -34,13 +54,7 @@ function verifyToken(token) {
 export async function createSession(userId) {
   const cookieStore = await cookies();
   const token = signToken({ userId, exp: Date.now() + SESSION_MAX_AGE * 1000 });
-  cookieStore.set(SESSION_COOKIE, token, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: SESSION_MAX_AGE,
-    path: '/',
-  });
+  cookieStore.set(SESSION_COOKIE, token, getCookieOptions(SESSION_MAX_AGE));
   return token;
 }
 
@@ -79,13 +93,7 @@ export async function getSession() {
 
 export async function destroySession() {
   const cookieStore = await cookies();
-  cookieStore.set(SESSION_COOKIE, '', {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    maxAge: 0,
-    path: '/',
-  });
+  cookieStore.set(SESSION_COOKIE, '', getCookieOptions(0));
 }
 
 export async function requireAuth(allowedRoles = []) {

@@ -364,56 +364,8 @@ CREATE TRIGGER trg_appointment_status_rules
   FOR EACH ROW EXECUTE FUNCTION fn_appointment_status_rules();
 
 
--- D. Notifikasi janji temu.
---    Dokter diberi tahu saat janji baru masuk.
---    Pasien diberi tahu saat janji disetujui atau ditolak.
-CREATE FUNCTION fn_notify_appointment() RETURNS trigger AS $$
-DECLARE
-  v_user_pasien UUID;
-  v_nama_pasien VARCHAR(255);
-  v_user_dokter UUID;
-  v_nama_dokter VARCHAR(255);
-BEGIN
-  SELECT p.user_id, u.name INTO v_user_pasien, v_nama_pasien
-  FROM patients p JOIN users u ON u.id = p.user_id
-  WHERE p.id = NEW.patient_id;
-
-  SELECT d.user_id, u.name INTO v_user_dokter, v_nama_dokter
-  FROM doctors d JOIN users u ON u.id = d.user_id
-  WHERE d.id = NEW.doctor_id;
-
-  IF TG_OP = 'INSERT' THEN
-    INSERT INTO notifications (user_id, title, message, type, related_id)
-    VALUES (v_user_dokter, 'Janji Temu Baru',
-            'Pasien ' || v_nama_pasien || ' mengajukan janji temu pada ' || NEW.appointment_date::TEXT || '.',
-            'appointment', NEW.id);
-  END IF;
-
-  IF TG_OP = 'UPDATE' AND OLD.status IS DISTINCT FROM NEW.status THEN
-    IF NEW.status = 'Approved' THEN
-      INSERT INTO notifications (user_id, title, message, type, related_id)
-      VALUES (v_user_pasien, 'Janji Temu Disetujui',
-              'Janji temu Anda dengan ' || v_nama_dokter || ' pada ' || NEW.appointment_date::TEXT || ' telah disetujui.',
-              'appointment_approved', NEW.id);
-    ELSIF NEW.status = 'Rejected' THEN
-      INSERT INTO notifications (user_id, title, message, type, related_id)
-      VALUES (v_user_pasien, 'Janji Temu Ditolak',
-              'Janji temu Anda dengan ' || v_nama_dokter || ' ditolak. Alasan: ' || NEW.rejection_reason,
-              'appointment_rejected', NEW.id);
-    END IF;
-  END IF;
-
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_notify_appointment_insert
-  AFTER INSERT ON appointments
-  FOR EACH ROW EXECUTE FUNCTION fn_notify_appointment();
-
-CREATE TRIGGER trg_notify_appointment_update
-  AFTER UPDATE OF status ON appointments
-  FOR EACH ROW EXECUTE FUNCTION fn_notify_appointment();
+-- D. Notifikasi janji temu ditangani oleh aplikasi (Route Handler API)
+--    agar pesan dan link tujuan (/appointments) selalu sinkron.
 
 
 -- E. Rekam medis bersifat permanen: tidak boleh diubah atau dihapus.
@@ -554,29 +506,7 @@ CREATE TRIGGER trg_prescription_status_rules
   FOR EACH ROW EXECUTE FUNCTION fn_prescription_status_rules();
 
 
--- J. Notifikasi ke pasien saat resep siap diambil di loket farmasi.
-CREATE FUNCTION fn_notify_resep_siap() RETURNS trigger AS $$
-DECLARE
-  v_user_pasien UUID;
-BEGIN
-  IF NEW.status = 'Siap Diambil' AND OLD.status IS DISTINCT FROM NEW.status THEN
-    SELECT p.user_id INTO v_user_pasien
-    FROM medical_records mr JOIN patients p ON p.id = mr.patient_id
-    WHERE mr.id = NEW.medical_record_id;
-
-    INSERT INTO notifications (user_id, title, message, type, related_id)
-    VALUES (v_user_pasien, 'Resep Siap Diambil',
-            'Resep obat Anda sudah disiapkan dan siap diambil di loket farmasi.',
-            'prescription_ready', NEW.id);
-  END IF;
-
-  RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_notify_resep_siap
-  AFTER UPDATE OF status ON prescriptions
-  FOR EACH ROW EXECUTE FUNCTION fn_notify_resep_siap();
+-- J. Notifikasi resep siap diambil ditangani oleh aplikasi (Route Handler API).
 
 
 -- K. Ulasan hanya boleh untuk janji yang sudah Selesai.
@@ -600,27 +530,19 @@ CREATE TRIGGER trg_feedback_rules
 
 
 -- =====================================================================
--- DATA AWAL
---  Catatan password: kolom password berisi placeholder. Setelah database
---  dibuat, isi dengan hash bcrypt (lihat README atau langkah di bawah file).
+-- DATA AWAL PRODUCTION
+--  Hanya membuat 1 akun Admin awal dan daftar Poliklinik dasar.
+--  Password default Admin: password123
+--  WAJIB segera ganti password Admin di menu /profile setelah login pertama!
+--  Data dokter, jadwal, dan obat dapat ditambahkan langsung oleh Admin lewat UI.
 -- =====================================================================
 
--- Users
+-- Admin Awal
 INSERT INTO users (id, email, password, name, role, phone) VALUES
-  ('a0000000-0000-0000-0000-000000000001', 'admin@rumahsakit.local', 'GANTI_DENGAN_HASH_BCRYPT',
-   'Administrator', 'admin', '081200000001'),
-  ('d0000000-0000-0000-0000-000000000001', 'dr.sarah@rumahsakit.local', 'GANTI_DENGAN_HASH_BCRYPT',
-   'Dr. Sarah Wijaya, Sp.PD', 'dokter', '081200000002'),
-  ('d0000000-0000-0000-0000-000000000002', 'dr.budi@rumahsakit.local', 'GANTI_DENGAN_HASH_BCRYPT',
-   'Drg. Budi Santoso, Sp.KG', 'dokter', '081200000003'),
-  ('d0000000-0000-0000-0000-000000000003', 'dr.rina@rumahsakit.local', 'GANTI_DENGAN_HASH_BCRYPT',
-   'Dr. Rina Maharani, Sp.JP', 'dokter', '081200000004'),
-  ('b0000000-0000-0000-0000-000000000001', 'john@email.com', 'GANTI_DENGAN_HASH_BCRYPT',
-   'John Doe', 'pasien', '081200000005'),
-  ('b0000000-0000-0000-0000-000000000002', 'jane@email.com', 'GANTI_DENGAN_HASH_BCRYPT',
-   'Jane Smith', 'pasien', '081200000006');
+  ('a0000000-0000-0000-0000-000000000001', 'admin@rumahsakit.local', '$2b$10$hPGzH6YxOnqLq8t8YqWk0uWKBnG9d4Ke0jNW.yfrZVumXNKjEwnUi',
+   'Administrator', 'admin', '081200000001');
 
--- Poli
+-- Poli Dasar
 INSERT INTO polyclinics (id, name, description, icon) VALUES
   ('e0000000-0000-0000-0000-000000000001', 'Poli Umum',
    'Pemeriksaan kesehatan umum dan pengobatan dasar', 'stethoscope'),
@@ -630,51 +552,4 @@ INSERT INTO polyclinics (id, name, description, icon) VALUES
    'Pelayanan kesehatan untuk bayi, balita, dan anak', 'baby'),
   ('e0000000-0000-0000-0000-000000000004', 'Poli Jantung',
    'Pelayanan kesehatan jantung dan pembuluh darah', 'heart');
-
--- Profil dokter
-INSERT INTO doctors (id, user_id, polyclinic_id, specialization) VALUES
-  ('dc000000-0000-0000-0000-000000000001', 'd0000000-0000-0000-0000-000000000001',
-   'e0000000-0000-0000-0000-000000000001', 'Dokter Umum'),
-  ('dc000000-0000-0000-0000-000000000002', 'd0000000-0000-0000-0000-000000000002',
-   'e0000000-0000-0000-0000-000000000002', 'Dokter Gigi'),
-  ('dc000000-0000-0000-0000-000000000003', 'd0000000-0000-0000-0000-000000000003',
-   'e0000000-0000-0000-0000-000000000004', 'Spesialis Jantung');
-
--- Profil pasien
-INSERT INTO patients (id, user_id, date_of_birth, gender, blood_type, allergies) VALUES
-  ('ba000000-0000-0000-0000-000000000001', 'b0000000-0000-0000-0000-000000000001',
-   '1990-05-15', 'Laki-laki', 'O+', 'Tidak ada'),
-  ('ba000000-0000-0000-0000-000000000002', 'b0000000-0000-0000-0000-000000000002',
-   '1995-08-22', 'Perempuan', 'A+', 'Penisilin');
-
--- Jadwal dokter (durasi 30 menit, jam mulai kelipatan 30 menit)
-INSERT INTO doctor_schedules (doctor_id, day, start_time, end_time) VALUES
-  -- dr. Sarah (Poli Umum)
-  ('dc000000-0000-0000-0000-000000000001', 'Senin',  '08:00', '08:30'),
-  ('dc000000-0000-0000-0000-000000000001', 'Senin',  '08:30', '09:00'),
-  ('dc000000-0000-0000-0000-000000000001', 'Senin',  '09:00', '09:30'),
-  ('dc000000-0000-0000-0000-000000000001', 'Rabu',   '08:00', '08:30'),
-  ('dc000000-0000-0000-0000-000000000001', 'Rabu',   '08:30', '09:00'),
-  ('dc000000-0000-0000-0000-000000000001', 'Jumat',  '10:00', '10:30'),
-  ('dc000000-0000-0000-0000-000000000001', 'Jumat',  '10:30', '11:00'),
-  -- drg. Budi (Poli Gigi)
-  ('dc000000-0000-0000-0000-000000000002', 'Selasa', '09:00', '09:30'),
-  ('dc000000-0000-0000-0000-000000000002', 'Selasa', '09:30', '10:00'),
-  ('dc000000-0000-0000-0000-000000000002', 'Kamis',  '09:00', '09:30'),
-  -- dr. Rina (Poli Jantung)
-  ('dc000000-0000-0000-0000-000000000003', 'Senin',  '13:00', '13:30'),
-  ('dc000000-0000-0000-0000-000000000003', 'Rabu',   '13:00', '13:30'),
-  ('dc000000-0000-0000-0000-000000000003', 'Jumat',  '13:00', '13:30');
-
--- Obat (stok 0 dan kadaluarsa sengaja disertakan untuk menguji filter)
-INSERT INTO medicines (name, description, type, unit, stock, expiry_date) VALUES
-  ('Paracetamol 500mg', 'Pereda nyeri dan penurun demam',        'biasa', 'tablet', 500, '2027-12-31'),
-  ('Amoxicillin 500mg', 'Antibiotik spektrum luas',              'keras', 'kapsul', 300, '2027-06-30'),
-  ('Omeprazole 20mg',   'Obat lambung penghambat pompa proton',  'keras', 'kapsul', 200, '2027-09-30'),
-  ('Cetirizine 10mg',   'Antihistamin untuk alergi',             'biasa', 'tablet', 400, '2027-10-31'),
-  ('Metformin 500mg',   'Obat diabetes tipe 2',                  'keras', 'tablet', 250, '2027-08-31'),
-  ('Amlodipine 5mg',    'Obat tekanan darah tinggi',             'keras', 'tablet', 180, '2027-11-30'),
-  ('Vitamin C 1000mg',  'Suplemen vitamin C',                    'biasa', 'tablet', 600, '2028-01-31'),
-  ('Antasida Doen',     'Obat maag kombinasi',                   'biasa', 'tablet',   0, '2027-04-30'),
-  ('Simvastatin 20mg',  'Obat penurun kolesterol',               'keras', 'tablet', 150, '2026-03-15');
 
